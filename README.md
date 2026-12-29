@@ -64,3 +64,7 @@ repo = "https://github.com/me/repo"  # use this repo instead
 [another-package]
 ignore = true                        # don't check at all
 ```
+
+## License
+
+[MIT](LICENSE)
