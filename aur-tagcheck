@@ -9,7 +9,7 @@ Names that aren't installed are looked up in the AUR anyway.
   OUTDATED  upstream has a newer release tag than the AUR package
   UPDATE    the AUR package is newer than what you have installed
   NOTAG     upstream has no tag for the AUR package's version
-  OFFTAG    built from a pinned commit that is not the one tagged for its version
+  OFFTAG    built from a pinned commit whose files differ from the one tagged for its version
   BEHIND    -git package: installed commit is not the branch head
   OK        aligned
   SKIP      nothing to compare (no public git repo, no tags, not in the AUR)
@@ -31,6 +31,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import tomllib
 import urllib.error
@@ -147,24 +148,29 @@ def pick_repo(info, srcs):
     return None
 
 
-@functools.cache
-def remote_refs(repo, branch):
-    """Return ({tag: commit}, head commit). Repo URLs are untrusted: https only, no credentials."""
+def git(repo, *args, cwd="/"):
+    """Run git and return its output. Repo URLs are untrusted: https only, no credentials."""
     env = os.environ | {
         "GIT_ALLOW_PROTOCOL": "https", "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "true",
         "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "LC_ALL": "C",
     }
-    head = f"refs/heads/{branch}" if branch else "HEAD"
     try:
-        p = subprocess.run(["git", "ls-remote", "--", repo, head, "refs/tags/*"], cwd="/",
-                           capture_output=True, text=True, timeout=TIMEOUT, env=env)
+        p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
+                           errors="replace", timeout=TIMEOUT, env=env)
     except subprocess.TimeoutExpired as e:
         raise LookupFailed(f"{repo}: timed out") from e
     if p.returncode:
-        reason = (p.stderr.strip().splitlines() or ["git ls-remote failed"])[-1]
+        reason = (p.stderr.strip().splitlines() or [f"git {args[0]} failed"])[-1]
         raise LookupFailed(f"{repo}: {reason}")
+    return p.stdout
+
+
+@functools.cache
+def remote_refs(repo, branch):
+    """Return ({tag: commit}, head commit)."""
+    head = f"refs/heads/{branch}" if branch else "HEAD"
     tags, head_sha = {}, None
-    for line in p.stdout.splitlines():
+    for line in git(repo, "ls-remote", "--", repo, head, "refs/tags/*").splitlines():
         sha, ref = line.split("\t", 1)
         if ref == head:
             head_sha = sha
@@ -172,6 +178,17 @@ def remote_refs(repo, branch):
             # "tag^{}" comes after "tag" and holds the commit an annotated tag points at
             tags[ref.removeprefix("refs/tags/").removesuffix("^{}")] = sha
     return tags, head_sha
+
+
+def remote_trees(repo, commits):
+    """Return {commit: tree}. Equal trees mean equal files. Fetches the commit
+    objects only, without their files or history."""
+    with tempfile.TemporaryDirectory(prefix="aur-tagcheck-") as tmp:
+        git(repo, "init", "-q", "--bare", cwd=tmp)
+        git(repo, "fetch", "-q", "--depth=1", "--filter=tree:0", "--no-tags",
+            "--no-auto-maintenance", "--", repo, *commits, cwd=tmp)
+        return {c: git(repo, "cat-file", "commit", c, cwd=tmp).split("\n", 1)[0].removeprefix("tree ")
+                for c in commits}
 
 
 @functools.cache
@@ -313,9 +330,19 @@ def check(name, have, info, conf):
         return done("NOTAG", f"no tag for {release}", *notes)
     if kind == "commit" and not ahead and not any(tags[t].startswith(ref) for t in matching):
         actual = [t for t, sha in tags.items() if sha.startswith(ref)]
-        notes.append(f"built from {ref[:9]} ({'tagged ' + actual[0] if actual else 'untagged'}), "
-                     f"not the commit tagged {matching[0]}")
-        return done("OFFTAG", "AUR update available" if update else "", *notes)
+        built = f"built from {ref[:9]} ({'tagged ' + actual[0] if actual else 'untagged'})"
+        # A merge or a second tag can give the same files another commit.
+        commit = tags[actual[0]] if actual else ref
+        try:
+            trees = remote_trees(repo, tuple(dict.fromkeys([commit, *(tags[t] for t in matching)])))
+            same = next((t for t in matching if trees[tags[t]] == trees[commit]), None)
+            unknown = ""
+        except LookupFailed:
+            same, unknown = None, "couldn't compare their files"
+        if not same:
+            return done("OFFTAG", "AUR update available" if update else "",
+                        f"{built}, not the commit tagged {matching[0]}", unknown, *notes)
+        notes.append(f"{built}, same files as {same}")
     return done("UPDATE" if update else "OK", *notes)
 
 

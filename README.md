@@ -34,7 +34,7 @@ aur-tagcheck --json       # every result as JSON
 | `OUTDATED` | upstream has a newer release tag than the AUR package |
 | `UPDATE` | the AUR package is newer than the installed one |
 | `NOTAG` | upstream has no tag for the AUR package's version |
-| `OFFTAG` | built from a pinned commit that is not the one tagged for its version |
+| `OFFTAG` | built from a pinned commit whose files differ from the one tagged for its version |
 | `BEHIND` | `-git` package whose installed commit is not the branch head |
 | `OK` | aligned |
 | `SKIP` | nothing to compare: no public git repo, no tags, or not in the AUR |
@@ -45,7 +45,7 @@ The exit status is 0 if everything is aligned, 1 if something needs attention an
 ## How it works
 
 - The upstream repo comes from the package's `source` entries in the AUR, or its homepage if none of them is a git repo.
-- Tags are read with `git ls-remote`, so nothing is cloned and no API token is needed. PKGBUILD code is never run.
+- Tags are read with `git ls-remote`, so nothing is cloned and no API token is needed. If a package pins a commit other than the tagged one, only those commit objects are fetched, to compare their tree hashes. PKGBUILD code is never run.
 - Only tags named like the packaged one are compared, and pre-releases are ignored. On GitHub, a newer tag is also ignored while an older one is still marked as the latest release.
 - Packages with a version in their name, such as `electron45-bin`, are only compared within that series.
 - `.SRCINFO` files are cached in `~/.cache/aur-tagcheck` until the AUR package changes. The first run is slower because the AUR serves them at about one per second.
